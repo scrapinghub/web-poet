@@ -3,7 +3,10 @@ comment:
 
 coverage:
   status:
-    project: false
+    project:
+      default:
+        target: 100%
+    patch: false
 
 ignore:
   - "web_poet/example.py"
