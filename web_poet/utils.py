@@ -4,8 +4,7 @@ import inspect
 import weakref
 from collections import deque
 from collections.abc import Callable, Iterable
-from functools import lru_cache, partial, wraps
-from types import MethodType
+from functools import cache, partial, wraps
 from typing import Any, TypeVar, get_args
 
 import packaging.version
@@ -88,14 +87,18 @@ def cached_method(method: CallableT) -> CallableT:
 def _cached_method_sync(method, cached_method_name: str):
     @wraps(method)
     def inner(self, *args, **kwargs):
-        if not hasattr(self, cached_method_name):
-            # on a first call, create a lru_cache-wrapped method,
-            # and store it on the instance
-            bound_method = MethodType(method, self)
-            cached_meth = lru_cache(maxsize=None)(bound_method)
-            setattr(self, cached_method_name, cached_meth)
-        else:
-            cached_meth = getattr(self, cached_method_name)
+        self_ref, cached_meth = getattr(self, cached_method_name, (None, None))
+        # The attribute may come from a copied instance.
+        if self_ref is None or self_ref() is not self:
+            # Must not hold a strong reference to the instance, or that
+            # would be a reference cycle.
+            self_ref = weakref.ref(self)
+
+            @cache
+            def cached_meth(*args, **kwargs):
+                return method(self_ref(), *args, **kwargs)
+
+            setattr(self, cached_method_name, (self_ref, cached_meth))
         return cached_meth(*args, **kwargs)
 
     return inner
@@ -104,14 +107,18 @@ def _cached_method_sync(method, cached_method_name: str):
 def _cached_method_async(method, cached_method_name: str):
     @wraps(method)
     async def inner(self, *args, **kwargs):
-        if not hasattr(self, cached_method_name):
-            # on a first call, create an alru_cache-wrapped method,
-            # and store it on the instance
-            bound_method = MethodType(method, self)
-            cached_meth = _alru_cache(maxsize=None)(bound_method)
-            setattr(self, cached_method_name, cached_meth)
-        else:
-            cached_meth = getattr(self, cached_method_name)
+        self_ref, cached_meth = getattr(self, cached_method_name, (None, None))
+        # The attribute may come from a copied instance.
+        if self_ref is None or self_ref() is not self:
+            # Must not hold a strong reference to the instance, or that
+            # would be a reference cycle.
+            self_ref = weakref.ref(self)
+
+            @_alru_cache(maxsize=None)
+            async def cached_meth(*args, **kwargs):
+                return await method(self_ref(), *args, **kwargs)
+
+            setattr(self, cached_method_name, (self_ref, cached_meth))
         return await cached_meth(*args, **kwargs)
 
     return inner
