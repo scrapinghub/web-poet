@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import gc
 import random
+import weakref
 from typing import Generic, TypeVar
 
 import pytest
 
+from web_poet import HttpResponse, WebPage, field
 from web_poet.utils import cached_method, ensure_awaitable, get_generic_param
 
 
@@ -205,6 +209,73 @@ async def test_cached_method_async_race() -> None:
         foo.n_called(),
     )
     assert results == [1, 1, 1, 1, 1]
+
+
+class SyncPage(WebPage):
+    @cached_method
+    def meth(self, x):
+        return str(self.response.url), x
+
+    @field
+    def name(self):
+        return "name"
+
+    @field(cached=True)
+    def cached_name(self):
+        return "cached name"
+
+
+class AsyncPage(WebPage):
+    @cached_method
+    async def meth(self, x):
+        return str(self.response.url), x
+
+    @field
+    async def name(self):
+        return "name"
+
+    @field(cached=True)
+    async def cached_name(self):
+        return "cached name"
+
+
+@pytest.mark.parametrize("page_cls", [SyncPage, AsyncPage])
+@pytest.mark.parametrize(
+    "use_page",
+    [
+        pytest.param(lambda page: page.meth(1), id="cached_method"),
+        pytest.param(lambda page: page.name, id="field"),
+        pytest.param(lambda page: page.to_item(), id="to_item"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_cached_method_no_reference_cycle(page_cls, use_page) -> None:
+    response = HttpResponse("https://example.com", body=b"")
+    page = page_cls(response)
+    page_ref = weakref.ref(page)
+    response_ref = weakref.ref(response)
+
+    # Without the garbage collector, objects in a reference cycle are not freed.
+    gc.disable()
+    try:
+        await ensure_awaitable(use_page(page))
+        del page, response
+        assert page_ref() is None
+        assert response_ref() is None
+    finally:
+        gc.enable()
+
+
+@pytest.mark.parametrize("page_cls", [SyncPage, AsyncPage])
+@pytest.mark.asyncio
+async def test_cached_method_copy(page_cls) -> None:
+    page = page_cls(HttpResponse("https://example.com", body=b""))
+    assert await ensure_awaitable(page.meth(1)) == ("https://example.com", 1)
+
+    page_copy = copy.copy(page)
+    del page
+    # A new argument, so that the result cannot come from the copied cache.
+    assert await ensure_awaitable(page_copy.meth(2)) == ("https://example.com", 2)
 
 
 ItemT = TypeVar("ItemT")
